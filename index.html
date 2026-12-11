@@ -198,7 +198,7 @@
   .tools{display:flex;flex-wrap:wrap;gap:9px;align-items:center;padding:12px 18px;
          border-bottom:1px solid var(--line)}
   .tools input[type=search]{width:240px;flex:0 1 240px}
-  .tools select, .tools input[type=date]{
+  .tools select, .tools input[type=date], .tools input[type=time]{
     font:inherit;font-size:13px;padding:7px 9px;border-radius:9px;
     border:1px solid var(--line);background:var(--surface);color:var(--ink);width:auto}
   .chips{display:flex;flex-wrap:wrap;gap:6px;padding:10px 18px;border-bottom:1px solid var(--line)}
@@ -212,6 +212,11 @@
   th.sort.asc::after{content:" \2191";color:var(--accent)}
   th.sort.desc::after{content:" \2193";color:var(--accent)}
   td.ck, th.ck{width:30px;padding-right:0}
+  /* Keys made moments ago: tinted, and a NEW tag beside the key, so a fresh
+     batch can be found at a glance (Azim, 10 Dec 2026). */
+  tr.fresh td{background:#eefbf1}
+  .pill.new{background:#16a34a;color:#fff;margin-left:6px;font-size:10px;padding:1px 6px}
+  .tools input[type=time]:disabled{opacity:.45}
   .shown{font-size:12px;color:var(--ink-3)}
 
   textarea{font:inherit;font-size:13.5px;padding:9px 11px;border-radius:9px;
@@ -367,13 +372,16 @@
     </h2>
     <div class="tools">
       <input type="search" id="q" placeholder="Search key, name, PC…" oninput="view.q=this.value;renderTable()">
-      <select id="dField" onchange="view.dField=this.value;renderTable()" title="Which date the range applies to">
+      <select id="dField" onchange="view.dField=this.value;paintTimeInputs();renderTable()" title="Which date the range applies to">
+        <option value="made">Made</option>
         <option value="seen">Last seen</option>
         <option value="activated">Activated</option>
         <option value="validUntil">Valid until</option>
       </select>
-      <input type="date" id="dFrom" onchange="view.from=this.value;renderTable()" title="From">
-      <input type="date" id="dTo" onchange="view.to=this.value;renderTable()" title="To">
+      <input type="date" id="dFrom" onchange="view.from=this.value;renderTable()" title="From date">
+      <input type="time" id="tFrom" onchange="view.tFrom=this.value;renderTable()" title="From time (optional - blank means the start of the day)">
+      <input type="date" id="dTo" onchange="view.to=this.value;renderTable()" title="To date">
+      <input type="time" id="tTo" onchange="view.tTo=this.value;renderTable()" title="To time (optional - blank means the end of the day)">
       <button class="sm" onclick="clearFilters()">Clear filters</button>
       <span class="grow"></span>
       <span class="shown" id="shown"></span>
@@ -385,14 +393,15 @@
         <thead>
           <tr>
             <th class="ck"><input type="checkbox" id="ckAll" title="Select all shown" onclick="selectAllShown(this.checked)"></th>
-            <th class="sort" data-s="key">Key</th><th class="sort" data-s="status">Status</th>
+            <th class="sort" data-s="key">Key</th><th class="sort" data-s="made" title="When the key was made. Keys made before 10 Dec 2026 have no time; they are ordered by their row in the Sheet.">Made</th>
+            <th class="sort" data-s="status">Status</th>
             <th class="sort" data-s="issued">Issued to</th><th class="sort" data-s="pc">PC</th>
             <th class="sort" data-s="activated">Activated</th><th class="sort" data-s="seen">Last seen</th>
             <th class="sort" data-s="validUntil">Valid until</th><th></th>
           </tr>
         </thead>
         <tbody id="rows">
-          <tr><td colspan="9" class="muted" style="padding:24px 12px">Loading…</td></tr>
+          <tr><td colspan="10" class="muted" style="padding:24px 12px">Loading…</td></tr>
         </tbody>
       </table>
     </div>
@@ -623,8 +632,12 @@ function paint(d){
    Everything below works on `data.rows` already in the page: search,
    filters, sorting and charts never call Google, so they are instant and
    cost nothing. Only the buttons that CHANGE something call the server. */
-const view = { q:'', chip:'all', dField:'seen', from:'', to:'',
-               sort:'key', dir:1, sel:new Set() };
+/* NEWEST MADE FIRST, by default (Azim, 10 Dec 2026): "new key created not
+   use make as top of the all key". Sorting by key put a fresh key somewhere
+   in the middle of sixty. `justMade` holds the keys from the last "Make keys"
+   so they can be tinted and tagged NEW until the page is reloaded. */
+const view = { q:'', chip:'all', dField:'made', from:'', to:'', tFrom:'', tTo:'',
+               sort:'made', dir:-1, sel:new Set(), justMade:new Set() };
 
 /* '2026-09-05 20:11:18', an ISO string, or the old long Sheets format ->
    a Date, or null. */
@@ -643,6 +656,28 @@ function daysSince(s){
   const d = dt(s); if(!d) return null;
   return Math.floor((Date.now() - d.getTime()) / 864e5);
 }
+/* 'YYYY-MM-DD HH:MM', or '' -- one sortable shape for comparing ranges. */
+function ymdhm(d){
+  return d ? ymd(d)+' '+String(d.getHours()).padStart(2,'0')+':'+
+             String(d.getMinutes()).padStart(2,'0') : '';
+}
+
+/* When a key was MADE, as a number that sorts. Keys stamped by the script
+   (from 10 Dec 2026) use their real time. Older keys have none, so they use
+   their Sheet row, which is the order they were appended in -- a small
+   number, so every dated key sorts above every undated one, which is also
+   true in time. */
+function madeRank(r){
+  const d = dt(r.created);
+  return d ? d.getTime() : (+r.row || 0);
+}
+function madeWithin(r, ms){
+  const d = dt(r.created);
+  return !!d && Date.now() - d.getTime() <= ms;
+}
+function isFresh(r){
+  return view.justMade.has(r.key) || madeWithin(r, 864e5);
+}
 
 const CHIPS = [
   ['all',     'All',               r => true],
@@ -650,6 +685,9 @@ const CHIPS = [
   ['off',     'Switched off',      r => (r.status||'') === 'revoked'],
   ['inuse',   'In use',            r => !!r.machine],
   ['unused',  'Not used yet',      r => !r.machine],
+  ['made1h',  'Made in last hour', r => view.justMade.has(r.key) || madeWithin(r, 36e5)],
+  ['madeday', 'Made today',        r => view.justMade.has(r.key) || ymd(dt(r.created)) === isoPlus(0)],
+  ['made7',   'Made in last 7 days', r => view.justMade.has(r.key) || madeWithin(r, 7 * 864e5)],
   ['seen7',   'Used in last 7 days', r => { const n = daysSince(r.seen); return n !== null && n <= 7; }],
   ['idle30',  'Not seen 30+ days', r => { if(!r.machine) return false;
                                           const n = daysSince(r.seen); return n === null || n > 30; }],
@@ -665,15 +703,32 @@ function passes(r){
   const q = view.q.trim().toLowerCase();
   if(q && ![r.key, r.issued, r.pc, r.message].some(x => String(x||'').toLowerCase().includes(q))) return false;
   if(view.from || view.to){
-    const v = view.dField === 'validUntil' ? (r.validUntil||'') : ymd(dt(r[view.dField]));
-    if(!v) return false;
-    if(view.from && v < view.from) return false;
-    if(view.to && v > view.to) return false;
+    // "Valid until" is a date only. Everything else carries a time, so the
+    // optional time boxes narrow the range; blank means the whole day.
+    if(view.dField === 'validUntil'){
+      const v = r.validUntil || '';
+      if(!v) return false;
+      if(view.from && v < view.from) return false;
+      if(view.to && v > view.to) return false;
+    } else {
+      const field = view.dField === 'made' ? 'created' : view.dField;
+      const v = ymdhm(dt(r[field]));
+      if(!v) return false;
+      if(view.from && v < view.from + ' ' + (view.tFrom || '00:00')) return false;
+      if(view.to && v > view.to + ' ' + (view.tTo || '23:59')) return false;
+    }
   }
   return true;
 }
 
+/* The time boxes mean nothing for "Valid until", which is a date only. */
+function paintTimeInputs(){
+  const off = view.dField === 'validUntil';
+  ['tFrom','tTo'].forEach(id => { const el = $(id); if(el) el.disabled = off; });
+}
+
 function sortValue(r, k){
+  if(k === 'made') return madeRank(r);
   if(k === 'activated' || k === 'seen'){ const d = dt(r[k]); return d ? d.getTime() : -1; }
   if(k === 'status') return (r.status||'active');
   return String(r[k]||'').toLowerCase();
@@ -690,6 +745,7 @@ function shownRows(){
 
 function renderTable(){
   const all = data.rows || [];
+  paintTimeInputs();
   // chips with live counts
   $('chips').innerHTML = CHIPS.map(c =>
     '<button class="chip'+(view.chip===c[0]?' on':'')+'" onclick="setChip(\''+c[0]+'\')">'+
@@ -699,7 +755,10 @@ function renderTable(){
     th.classList.toggle('asc',  th.dataset.s === view.sort && view.dir === 1);
     th.classList.toggle('desc', th.dataset.s === view.sort && view.dir === -1);
     th.onclick = () => { if(view.sort === th.dataset.s) view.dir = -view.dir;
-                         else { view.sort = th.dataset.s; view.dir = 1; } renderTable(); };
+                         else { view.sort = th.dataset.s;
+                                // dates read newest-first on the first click
+                                view.dir = ['made','activated','seen'].includes(th.dataset.s) ? -1 : 1; }
+                         renderTable(); };
   });
 
   const rows = shownRows();
@@ -710,12 +769,12 @@ function renderTable(){
   $('ckAll').checked = rows.length > 0 && rows.every(r => view.sel.has(r.key));
 
   if(!all.length){
-    $('rows').innerHTML = '<tr><td colspan="9" class="muted" '+
+    $('rows').innerHTML = '<tr><td colspan="10" class="muted" '+
       'style="padding:24px 12px">No keys yet. Press "Make keys".</td></tr>';
     return;
   }
   if(!rows.length){
-    $('rows').innerHTML = '<tr><td colspan="9" class="muted" style="padding:24px 12px">'+
+    $('rows').innerHTML = '<tr><td colspan="10" class="muted" style="padding:24px 12px">'+
       'Nothing matches these filters. <a href="#" onclick="clearFilters();return false">Show all</a></td></tr>';
     return;
   }
@@ -723,10 +782,14 @@ function renderTable(){
     const on = (r.status || 'active') === 'active';
     const used = !!r.machine;
     const k = esc(r.key);
-    return '<tr>'+
+    const fresh = isFresh(r);
+    return '<tr'+(fresh ? ' class="fresh"' : '')+'>'+
       '<td class="ck"><input type="checkbox" '+(view.sel.has(r.key)?'checked ':'')+
         'onclick="toggleSel(\''+k+'\',this.checked)"></td>'+
-      '<td class="k">'+k+'</td>'+
+      '<td class="k">'+k+(fresh ? '<span class="pill new">NEW</span>' : '')+'</td>'+
+      '<td class="muted" style="white-space:nowrap">'+(r.created
+        ? esc(r.created)
+        : '<span title="Made before 10 Dec 2026, when make times started being recorded">—</span>')+'</td>'+
       '<td><span class="pill '+(on?'on':'off')+'">'+
         (on?'active':'switched off')+'</span></td>'+
       '<td>'+(r.issued
@@ -756,8 +819,9 @@ function renderTable(){
 
 function setChip(c){ view.chip = c; renderTable(); }
 function clearFilters(){
-  Object.assign(view, {q:'', chip:'all', from:'', to:''});
+  Object.assign(view, {q:'', chip:'all', from:'', to:'', tFrom:'', tTo:''});
   $('q').value = ''; $('dFrom').value = ''; $('dTo').value = '';
+  $('tFrom').value = ''; $('tTo').value = '';
   renderTable();
 }
 function toggleSel(key, on){ on ? view.sel.add(key) : view.sel.delete(key); renderTable(); paintTo(); }
@@ -804,10 +868,10 @@ function renderCharts(){
 /* ---- export: exactly the rows shown, Excel-friendly */
 function exportCsv(){
   const rows = shownRows();
-  const head = ['Key','Status','Issued to','PC','Activated','Last seen','Valid until','Message'];
+  const head = ['Key','Made','Status','Issued to','PC','Activated','Last seen','Valid until','Message'];
   const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
   const lines = [head.map(q).join(',')].concat(rows.map(r =>
-    [r.key, r.status||'active', r.issued, r.pc, r.activated, r.seen, r.validUntil, r.message].map(q).join(',')));
+    [r.key, r.created, r.status||'active', r.issued, r.pc, r.activated, r.seen, r.validUntil, r.message].map(q).join(',')));
   const blob = new Blob(['\ufeff' + lines.join('\r\n')], {type:'text/csv;charset=utf-8'});
   const a = document.createElement('a');
   const d = new Date();
@@ -1016,7 +1080,21 @@ async function release(key){
 async function makeKeys(){
   const n = prompt('How many new keys?', '10');
   if(n === null) return;
-  await after(await call('admin_make', {count: parseInt(n,10)}));
+  const d = await call('admin_make', {count: parseInt(n,10)});
+  // PUT THE NEW ONES WHERE THEY CAN BE SEEN: newest first, no filter hiding
+  // them, tinted and tagged NEW, and named in the message so they can be
+  // copied straight from it. An older script sends no `keys`; the sort still
+  // puts them on top, because they are the last rows in the Sheet.
+  if(d.ok){
+    view.justMade = new Set(d.keys || []);
+    view.sort = 'made'; view.dir = -1;
+    clearFilters();
+  }
+  await after(d);
+  if(d.ok && (d.keys || []).length){
+    note('msg', true, (d.message || 'Done.') + ' ' + d.keys.join('  ·  '));
+  }
+  const top = $('rows'); if(top && top.scrollIntoView) top.scrollIntoView({block:'start'});
 }
 
 async function setMaster(to){
