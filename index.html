@@ -368,6 +368,8 @@
       <button class="sm" onclick="refresh()">Refresh</button>
       <button class="sm" onclick="makeKeys()">Make keys</button>
       <button class="sm" onclick="setValidAll()" title="Give every ACTIVE key the same end date">Date for all</button>
+      <button class="sm" onclick="switchAll('active')" title="Switch ON every key that is currently off">Switch on all</button>
+      <button class="sm danger" onclick="switchAll('revoked')" title="Switch OFF every key that is currently active">Switch off all</button>
       <button class="sm" onclick="exportCsv()" title="Download the list as it is filtered now">Export CSV</button>
     </h2>
     <div class="tools">
@@ -386,6 +388,8 @@
       <span class="grow"></span>
       <span class="shown" id="shown"></span>
       <button class="sm primary" id="msgSelBtn" onclick="messageSelected()" hidden>Message selected</button>
+      <button class="sm" id="onSelBtn" onclick="switchSelected('active')" hidden>Switch on selected</button>
+      <button class="sm danger" id="offSelBtn" onclick="switchSelected('revoked')" hidden>Switch off selected</button>
     </div>
     <div class="chips" id="chips"></div>
     <div class="scroll">
@@ -766,6 +770,12 @@ function renderTable(){
     (view.sel.size ? ' · ' + view.sel.size + ' selected' : '');
   $('msgSelBtn').hidden = !view.sel.size;
   $('msgSelBtn').textContent = 'Message selected (' + view.sel.size + ')';
+  // Bulk on/off for the ticked keys. Same show-when-selected rule as the
+  // message button, so the three sit together only when there is a selection.
+  $('onSelBtn').hidden  = !view.sel.size;
+  $('offSelBtn').hidden = !view.sel.size;
+  $('onSelBtn').textContent  = 'Switch on selected (' + view.sel.size + ')';
+  $('offSelBtn').textContent = 'Switch off selected (' + view.sel.size + ')';
   $('ckAll').checked = rows.length > 0 && rows.every(r => view.sel.has(r.key));
 
   if(!all.length){
@@ -1062,6 +1072,62 @@ async function setStatus(key, to){
     return;
   }
   await after(await call('admin_status', {key, status:'active', message:''}));
+}
+
+// ---- bulk switch (Azim, 15 Dec 2026): one laptop at a time is slow when a
+// whole batch of keys has to change. These loop the SAME admin_status call the
+// per-row buttons use -- nothing new on the Apps Script side, so no redeploy.
+function curStatus(key){
+  const r = (data.rows || []).find(x => x.key === key);
+  return (r && r.status === 'revoked') ? 'revoked' : 'active';
+}
+
+// keys: the ones to change; to: 'revoked' (off) or 'active' (on). Only the
+// keys not already in that state are touched, so the count the admin is asked
+// to confirm is the real number of changes, and an already-off key is never
+// re-sent.
+async function bulkSetStatus(keys, to){
+  keys = (keys || []).filter(k => curStatus(k) !== to);
+  if(!keys.length){
+    note('msg', true, to === 'revoked'
+      ? 'Those keys are already switched off.'
+      : 'Those keys are already active.');
+    return;
+  }
+  let message = '';
+  if(to === 'revoked'){
+    message = prompt('Switch OFF ' + keys.length + ' key' + (keys.length>1?'s':'') +
+      "?\n\nEach laptop stops at its next LIVE run. Dry runs keep working.\n\nMessage to show them (optional):",
+      "Licence ended \u2014 call Azim 01794823274");
+    if(message === null) return;               // Cancel = do nothing
+  } else {
+    if(!confirm('Switch ON ' + keys.length + ' key' + (keys.length>1?'s':'') + '?')) return;
+  }
+  let ok = 0, fail = 0, lastErr = '';
+  for(let i = 0; i < keys.length; i++){
+    note('msg', true, (to === 'revoked' ? 'Switching off ' : 'Switching on ') +
+         (i + 1) + ' of ' + keys.length + '…');          // live progress
+    const d = await call('admin_status', {key: keys[i], status: to, message});
+    if(d && d.ok) ok++; else { fail++; lastErr = (d && d.message) || 'failed'; }
+  }
+  const fresh = await call('admin_list');                // one refresh at the end
+  if(fresh.ok) paint(fresh);
+  view.sel.clear();                                      // a done batch is no longer "selected"
+  renderTable(); paintTo();
+  note('msg', fail === 0,
+    (to === 'revoked' ? 'Switched off ' : 'Switched on ') + ok + ' key' + (ok===1?'':'s') +
+    (fail ? ', ' + fail + ' failed (' + lastErr + ')' : '') + '.');
+}
+
+function switchSelected(to){
+  if(!view.sel.size){ note('msg', false, 'Tick some keys first.'); return; }
+  return bulkSetStatus(Array.from(view.sel), to);
+}
+
+function switchAll(to){
+  // EVERY key in the whole list that is in the opposite state -- not just the
+  // filtered view, so "all" means all. bulkSetStatus filters and confirms.
+  return bulkSetStatus((data.rows || []).map(r => r.key), to);
 }
 
 async function setIssued(key){
